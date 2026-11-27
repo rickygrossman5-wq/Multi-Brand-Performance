@@ -276,6 +276,16 @@ body{font-family:var(--sans);background:var(--black);color:var(--white);min-heig
         <div class="dz-hint" id="hint-str">All brands · CSV or XLSX</div>
       </div>
     </div>
+    <div class="dz" id="dz-dsp" ondragover="dzDrag(event,'dz-dsp')" ondragleave="dzLeave('dz-dsp')" ondrop="dzDrop(event,'dz-dsp','dsp')" style="text-align:left;margin-top:10px">
+      <input type="file" accept=".csv" onchange="handleUpload(event,'dsp')">
+      <div class="dz-icon" id="icon-dsp">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--gray)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+      </div>
+      <div class="dz-body">
+        <div class="dz-label">DSP Monthly Report <span style="color:var(--gray-dim);font-weight:400">· optional</span></div>
+        <div class="dz-hint" id="hint-dsp">By campaign, line item &amp; device · CSV</div>
+      </div>
+    </div>
     <label style="display:flex;align-items:center;gap:8px;justify-content:center;margin-top:14px;cursor:pointer;user-select:none">
       <input type="checkbox" id="split-country-toggle" autocomplete="off" onchange="SPLIT_COUNTRIES=this.checked" style="accent-color:var(--green);cursor:pointer;width:14px;height:14px">
       <span style="font-family:var(--mono);font-size:11px;color:var(--gray-dim)">Split multi-country accounts by marketplace (US/CA/UK/AU…) &middot; off by default — check to split each account by country</span>
@@ -290,8 +300,12 @@ body{font-family:var(--sans);background:var(--black);color:var(--white);min-heig
 
 <!-- Main content -->
 <div id="main-content" style="display:none;margin-top:28px">
-  <div class="brand-nav" id="brand-nav"></div>
-  <div id="brand-content"></div>
+  <div id="section-switch" style="display:none;gap:6px;margin-bottom:18px"></div>
+  <div id="ppc-section">
+    <div class="brand-nav" id="brand-nav"></div>
+    <div id="brand-content"></div>
+  </div>
+  <div id="dsp-section" style="display:none"></div>
 </div>
 
 </div><!-- /container -->
@@ -608,7 +622,7 @@ function applyConfig(){
 }
 
 // ── State ──
-var FILES={str:null,camp:null,placement:null};
+var FILES={str:null,camp:null,placement:null,dsp:null};
 var PARSED={str:null,camp:null,placement:null};
 var STR_BY_BRAND={};
 var CAMP_BY_BRAND={};
@@ -651,15 +665,15 @@ function dzDrop(e,id,key){e.preventDefault();dzLeave(id);var f=e.dataTransfer.fi
 
 function setFile(key,file){
   FILES[key]=file;
-  var dzMap={str:'dz-str',camp:'dz-camp',placement:'dz-placement'};
-  var iconMap={str:'icon-str',camp:'icon-camp',placement:'icon-placement'};
-  var hintMap={str:'hint-str',camp:'hint-camp',placement:'hint-placement'};
+  var dzMap={str:'dz-str',camp:'dz-camp',placement:'dz-placement',dsp:'dz-dsp'};
+  var iconMap={str:'icon-str',camp:'icon-camp',placement:'icon-placement',dsp:'icon-dsp'};
+  var hintMap={str:'hint-str',camp:'hint-camp',placement:'hint-placement',dsp:'hint-dsp'};
   var dzel=document.getElementById(dzMap[key]);if(dzel)dzel.classList.add('ok');
   var h=document.getElementById(hintMap[key]);if(h)h.textContent=file.name;
   var ic=document.getElementById(iconMap[key]);
   if(ic)ic.innerHTML='<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--green)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
   var parseBtn=document.getElementById('parse-btn');
-  if(parseBtn)parseBtn.disabled=!FILES.str;
+  if(parseBtn)parseBtn.disabled=!(FILES.str||FILES.dsp);
 }
 
 // ── Parse file ──
@@ -876,6 +890,351 @@ function splitSharedAccounts(rows){
   });
 }
 
+// ══════════════════════════════════════════════════════════════
+// ── DSP Monthly Callouts (separate intake: DSP report by line item + device) ──
+// ══════════════════════════════════════════════════════════════
+var DSP={data:null,brands:[],active:null,state:{},period:null,fileName:'',loading:false,progress:0,error:''};
+var ACTIVE_SECTION='ppc';
+// PPC / DSP section switch inside the dashboard
+function renderSectionSwitch(){
+  var el=document.getElementById('section-switch');if(!el)return;
+  var hasPPC=Object.keys(BRAND_DATA).length>0,hasDSP=!!(DSP.data||DSP.loading||DSP.error);
+  if(!(hasPPC&&hasDSP)){el.style.display='none';return;}
+  el.style.display='flex';
+  el.innerHTML=['ppc','dsp'].map(function(k){
+    var on=ACTIVE_SECTION===k;
+    return'<button class="brand-tab'+(on?' on':'')+'" onclick="showSection(\''+k+'\')" style="font-weight:600;padding:7px 18px">'+(k==='ppc'?'PPC':'DSP')+'</button>';
+  }).join('');
+}
+function showSection(k){
+  if(k==='dsp'&&!(DSP.data||DSP.loading||DSP.error))k='ppc';
+  if(k==='ppc'&&!Object.keys(BRAND_DATA).length)k='dsp';
+  ACTIVE_SECTION=k;
+  document.getElementById('ppc-section').style.display=k==='ppc'?'':'none';
+  document.getElementById('dsp-section').style.display=k==='dsp'?'':'none';
+  var ci=document.getElementById('checkin-btn');if(ci)ci.style.display=(k==='ppc'&&Object.keys(BRAND_DATA).length)?'':'none';
+  if(k==='dsp')renderDSPView();
+  renderSectionSwitch();
+}
+function finishDSPOnly(){
+  document.getElementById('main-content').style.display='';
+  document.getElementById('reset-btn').style.display='';
+  var uz=document.getElementById('upload-zone');uz.style.minHeight='0';uz.style.marginBottom='0';
+  document.getElementById('parse-status').innerHTML='';
+  showSection('dsp');
+}
+
+function d$(v){return '$'+Math.round(v||0).toLocaleString();}
+function dPct(a,b){return b>0?(a/b*100).toFixed(1)+'%':'—';}
+function dX(a,b){return b>0?(a/b).toFixed(2)+'x':'—';}
+
+// Package type default from the package (campaign) name — editable per package in the intake form
+function dspDefaultType(name){
+  var n=String(name||'');
+  if(/consideration|mid-?funnel|learning fund|awareness|prospect/i.test(n))return'Consideration';
+  if(/conversion|remarketing|retargeting|cross ?promo|returning|retention|perf\s*\+|\bp\+/i.test(n))return'Conversion';
+  return'Other';
+}
+function dspIsPerfPlus(pkg,li){return /perf(ormance)?\s*\+|(^|[\s_|])p\+/i.test(li)||/perf(ormance)?\s*\+|(^|[\s_|])p\+/i.test(pkg);}
+function dspBNB(li){
+  var segs=String(li||'').split('|').map(function(s){return s.trim().toUpperCase();});
+  if(segs.indexOf('B')>=0)return'B';
+  if(segs.indexOf('NB')>=0)return'NB';
+  return'Untagged';
+}
+function dspDevice(d){
+  d=String(d||'').toLowerCase();
+  if(d==='pc'||d.indexOf('desktop')>=0)return'Desktop';
+  if(d==='phone'||d==='tablet'||d.indexOf('mobile')>=0)return'Mobile';
+  return'Other';
+}
+function dspNewM(){return{spend:0,sales:0,salesClicks:0,ntbSales:0,clicks:0,dpv:0,dpvClicks:0,impr:0};}
+function dspAddM(a,b){for(var k in a)a[k]+=b[k]||0;return a;}
+function dspSum(list){return list.reduce(function(acc,x){return dspAddM(acc,x.m||x);},dspNewM());}
+
+function dspParse(file){
+  if(!file)return Promise.resolve();
+  if(DSP.fileObj===file&&DSP.data)return Promise.resolve();   // same file already parsed — keep budgets/notes
+  return new Promise(function(resolve){
+  DSP.loading=true;DSP.progress=0;DSP.error='';DSP.fileName=file.name;DSP.fileObj=file;DSP.state={};renderDSPView();renderSectionSwitch();
+  var agg={},months={},cols=null,rowsSeen=0,flights={};
+  Papa.parse(file,{
+    header:true,skipEmptyLines:true,chunkSize:1024*1024*8,
+    chunk:function(res){
+      var rows=res.data;
+      if(!cols&&rows.length){
+        var r0=rows[0];
+        cols={acct:getCol(r0,['advertiser account name','advertiser']),camp:getCol(r0,['campaign name','order name']),
+          li:getCol(r0,['ad group name','line item name','line item']),dev:getCol(r0,['device type','device']),
+          spend:getCol(r0,['total cost','spend']),sales:getCol(r0,['sales']),sc:getCol(r0,['sales from clicks']),
+          ntb:getCol(r0,['sales (new to brand)']),clicks:getCol(r0,['clicks']),dpv:getCol(r0,['detail page views']),
+          dpvc:getCol(r0,['detail page views from clicks']),cpm:getCol(r0,['cpm']),imp:getCol(r0,['impressions']),
+          ctr:getCol(r0,['ctr']),dr:getCol(r0,['date range','date']),
+          fid:getCol(r0,['flight id']),fs:getCol(r0,['flight start date']),fe:getCol(r0,['flight end date']),fb:getCol(r0,['flight budget'])};
+      }
+      for(var i=0;i<rows.length;i++){
+        var r=rows[i];rowsSeen++;
+        var acct=String(r[cols.acct]||'').trim(),camp=String(r[cols.camp]||'').trim(),li=String(r[cols.li]||'').trim();
+        if(!acct||!camp)continue;
+        var sp=num(r[cols.spend]),cl=num(r[cols.clicks]);
+        var im=cols.imp?num(r[cols.imp]):0;
+        if(!im&&cols.cpm){var cpm=num(r[cols.cpm]);if(cpm>0)im=sp/cpm*1000;}
+        if(!im&&cols.ctr){var ctr=num(r[cols.ctr]);if(ctr>0)im=cl/(ctr/100);}
+        var key=acct+'\u0001'+camp+'\u0001'+li;
+        var o=agg[key];
+        if(!o){o=agg[key]={acct:acct,camp:camp,li:li,m:dspNewM(),dev:{Desktop:0,Mobile:0,Other:0}};}
+        var m=o.m;
+        m.spend+=sp;m.sales+=num(r[cols.sales]);m.salesClicks+=cols.sc?num(r[cols.sc]):0;m.ntbSales+=cols.ntb?num(r[cols.ntb]):0;
+        m.clicks+=cl;m.dpv+=cols.dpv?num(r[cols.dpv]):0;m.dpvClicks+=cols.dpvc?num(r[cols.dpvc]):0;m.impr+=im;
+        o.dev[dspDevice(cols.dev?r[cols.dev]:'')]+=sp;
+        // Flight budgets are set at the package (campaign) level and repeat on every row — keep one per flight
+        if(cols.fb){
+          var fb=num(r[cols.fb]);
+          if(fb>0){
+            var fk=acct+'\u0001'+camp,fidv=String((cols.fid?r[cols.fid]:'')||(r[cols.fs]+'|'+r[cols.fe]));
+            var fl=flights[fk]=flights[fk]||{};
+            if(!fl[fidv])fl[fidv]={budget:fb,start:new Date(String(r[cols.fs]||'')),end:new Date(String(r[cols.fe]||''))};
+          }
+        }
+        if(cols.dr){var st=new Date(String(r[cols.dr]||'').split(' - ')[0]);if(!isNaN(st)){var k=st.getFullYear()+'-'+st.getMonth();months[k]=(months[k]||0)+1;}}
+      }
+      DSP.progress=file.size?Math.min(99,Math.round((res.meta.cursor||0)/file.size*100)):0;
+      var p=document.getElementById('dsp-progress');if(p)p.textContent='Reading report… '+DSP.progress+'% ('+rowsSeen.toLocaleString()+' rows)';
+    },
+    complete:function(){
+      var data={};
+      Object.keys(agg).forEach(function(k){
+        var o=agg[k];
+        var b=data[o.acct]=data[o.acct]||{packages:{}};
+        var p=b.packages[o.camp]=b.packages[o.camp]||{name:o.camp,lis:[]};
+        p.lis.push({name:o.li,m:o.m,dev:o.dev,bnb:dspBNB(o.li),perf:dspIsPerfPlus(o.camp,o.li)});
+      });
+      Object.keys(data).forEach(function(b){
+        var pk=data[b].packages;
+        Object.keys(pk).forEach(function(c){
+          pk[c].m=dspSum(pk[c].lis);
+          if(pk[c].m.spend<=0){delete pk[c];return;}
+          pk[c].label=dspPackageLabel(c,b).replace(/\s*Package\s*/ig,' ').replace(/\s+/g,' ').trim()||c;
+        });
+        // keep labels unique within a brand
+        var seen={};
+        Object.keys(pk).forEach(function(c){var l=pk[c].label;if(seen[l]){var d=(c.match(/^\d{8}/)||[''])[0];pk[c].label=l+(d?' ('+d+')':' (2)');}seen[pk[c].label]=1;});
+        if(!Object.keys(pk).length)delete data[b];
+      });
+      var topK=Object.keys(months).sort(function(a,b){return months[b]-months[a];})[0];
+      DSP.period=topK?{year:+topK.split('-')[0],month:+topK.split('-')[1]}:null;
+      DSP.data=data;DSP.brands=Object.keys(data).sort();DSP.loading=false;DSP.flights=flights;
+      DSP.brands.forEach(function(b){
+        var types={},budgets={};
+        var fromFlights={};
+        Object.keys(data[b].packages).forEach(function(c){
+          types[c]=dspDefaultType(c);
+          var fb=dspFlightBudget(flights[b+'\u0001'+c],DSP.period);
+          budgets[c]=fb>0?String(Math.round(fb)):'';
+          if(fb>0)fromFlights[c]=true;
+        });
+        DSP.state[b]=DSP.state[b]||{types:types,budgets:budgets,fromFlights:fromFlights,core:'',action:'',output:''};
+      });
+      DSP.active=DSP.brands[0]||null;
+      if(!DSP.brands.length){DSP.data=null;DSP.error='No DSP rows with spend were found in '+file.name+'. Check that it has Advertiser account name, Campaign name, Ad group name and Total cost.';}
+      renderDSPView();renderSectionSwitch();resolve();
+    },
+    error:function(err){DSP.loading=false;DSP.error='Could not read the DSP report: '+err;renderDSPView();renderSectionSwitch();resolve();}
+  });
+  });
+}
+
+// Monthly package budget from the report's flights: each flight's budget × the share of
+// the flight that falls in the report month. Flights only touching the month by a few
+// hours at the edges (time-zone boundaries) round to 0% / 100%.
+function dspFlightBudget(fl,period){
+  if(!fl||!period)return 0;
+  var mS=new Date(period.year,period.month,1).getTime(),mE=new Date(period.year,period.month+1,1).getTime();
+  var tot=0;
+  Object.keys(fl).forEach(function(k){
+    var f=fl[k],s=f.start.getTime(),e=f.end.getTime();
+    if(isNaN(s)||isNaN(e)||e<=s)return;
+    var ov=Math.max(0,Math.min(e,mE)-Math.max(s,mS))/(e-s);
+    if(ov<0.03)ov=0;else if(ov>0.97)ov=1;
+    tot+=f.budget*ov;
+  });
+  return tot;
+}
+function dspBrandLabel(b){return BRAND_SHORT[b]||b;}
+function dspPeriodLabel(){return DSP.period?MNS[DSP.period.month]+' '+DSP.period.year:'';}
+
+function renderDSPView(){
+  var v=document.getElementById('dsp-section');if(!v)return;
+  if(DSP.loading){
+    v.innerHTML='<div style="min-height:50vh;display:flex;align-items:center;justify-content:center"><div id="dsp-progress" style="font-family:var(--mono);font-size:12px;color:var(--gray)">Reading report… '+DSP.progress+'%</div></div>';
+    return;
+  }
+  if(!DSP.data){
+    v.innerHTML='<div class="hint-box">'+(DSP.error?'<span style="color:var(--red)">'+esc(DSP.error)+'</span>':'No DSP report loaded. Add one under the Consolidated Brand Report on the start screen (Reset → upload both → Analyze).')+'</div>';
+    return;
+  }
+  var nav='<div class="brand-nav">'+DSP.brands.map(function(b){
+      return'<button class="brand-tab'+(b===DSP.active?' on':'')+'" onclick="DSP.active=\''+b.replace(/'/g,"\\'")+'\';renderDSPView()">'+esc(dspBrandLabel(b))+'</button>';
+    }).join('')+
+    '<button class="brand-tab'+(DSP.active==='__all__'?' on':'')+'" onclick="DSP.active=\'__all__\';renderDSPView()" style="margin-left:auto;border-color:rgba(62,207,116,.3);color:var(--green)">All DSP Callouts ↓</button>'+
+  '</div>';
+  v.innerHTML=nav+'<div style="margin-top:20px">'+(DSP.active==='__all__'?dspRenderAll():dspRenderBrand(DSP.active))+'</div>';
+}
+
+// ── metrics ──
+function dspBrandCalc(b){
+  var st=DSP.state[b],pk=DSP.data[b].packages,keys=Object.keys(pk).sort(function(a,c){return pk[c].m.spend-pk[a].m.spend;});
+  var all=dspSum(keys.map(function(k){return pk[k];}));
+  var byType={Conversion:dspNewM(),Consideration:dspNewM(),Other:dspNewM()};
+  var perf=0,dev={Desktop:0,Mobile:0,Other:0},bnb={B:dspNewM(),NB:dspNewM(),Untagged:dspNewM()};
+  var budgetTot=0,hasBudget=false;
+  keys.forEach(function(k){
+    var t=st.types[k]||'Other';dspAddM(byType[t],pk[k].m);
+    var bud=num(st.budgets[k]);if(bud>0){budgetTot+=bud;hasBudget=true;}
+    pk[k].lis.forEach(function(li){
+      if(li.perf)perf+=li.m.spend;
+      dev.Desktop+=li.dev.Desktop;dev.Mobile+=li.dev.Mobile;dev.Other+=li.dev.Other;
+      if(t==='Conversion')dspAddM(bnb[li.bnb],li.m);
+    });
+  });
+  return{keys:keys,pk:pk,all:all,byType:byType,perf:perf,dev:dev,bnb:bnb,budgetTot:budgetTot,hasBudget:hasBudget};
+}
+function dspRank(p){
+  var nb=p.lis.filter(function(l){return l.bnb==='NB'&&l.m.spend>0;});
+  var min=Math.max(25,p.m.spend*0.02);
+  var q=nb.filter(function(l){return l.m.spend>=min;});
+  if(q.length<2)q=nb;
+  q=q.slice().sort(function(a,b){return (b.m.ntbSales/b.m.spend)-(a.m.ntbSales/a.m.spend)||b.m.spend-a.m.spend;});
+  var top=q.slice(0,3),rest=q.slice(top.length);
+  var bottom=rest.slice(-3).reverse();
+  return{top:top,bottom:bottom,min:min};
+}
+
+// ── callout text ──
+function dspGenerate(b){
+  var st=DSP.state[b],c=dspBrandCalc(b),A=c.all,out='';
+  var lines=function(t){return String(t||'').split('\n').map(function(s){return s.replace(/^\s*[-*•]\s*/,'').trim();}).filter(Boolean);};
+  var core=lines(st.core),act=lines(st.action);
+  out+='==== LAST MONTH\'S CORE STRATEGY ====\n';
+  out+=(core.length?core.map(function(s){return'* '+s;}).join('\n'):'* —')+'\n';
+  out+='==== OVERALL PERFORMANCE ====\n';
+  out+='* Total DSP Spend: '+d$(A.spend)+(c.hasBudget?' vs. '+d$(c.budgetTot)+' budget ('+dPct(A.spend,c.budgetTot)+' of budget)':'')+'\n';
+  out+='* Sales: '+d$(A.sales)+' | ROAS: '+dX(A.sales,A.spend)+' | Click ROAS: '+dX(A.salesClicks,A.spend)+'\n';
+  out+='* NTB ROAS: '+dX(A.ntbSales,A.spend)+' | % of Sales NTB: '+dPct(A.ntbSales,A.sales)+'\n';
+  // package table
+  out+='==== PACKAGE PERFORMANCE ====\n';
+  var hdr=['Package','Spend'].concat(c.hasBudget?['Budget','% Budget']:[]).concat(['Sales','ROAS','NTB ROAS','% NTB','Click ROAS']);
+  var rows=c.keys.map(function(k){
+    var p=c.pk[k],m=p.m,bud=num(st.budgets[k]);
+    return[p.label,d$(m.spend)].concat(c.hasBudget?[bud>0?d$(bud):'—',bud>0?dPct(m.spend,bud):'—']:[]).concat([d$(m.sales),dX(m.sales,m.spend),dX(m.ntbSales,m.spend),dPct(m.ntbSales,m.sales),dX(m.salesClicks,m.spend)]);
+  });
+  var tot=['DSP Total',d$(A.spend)].concat(c.hasBudget?[d$(c.budgetTot),dPct(A.spend,c.budgetTot)]:[]).concat([d$(A.sales),dX(A.sales,A.spend),dX(A.ntbSales,A.spend),dPct(A.ntbSales,A.sales),dX(A.salesClicks,A.spend)]);
+  out+=dspTable(hdr,rows,tot);
+  // spend mix
+  var T=A.spend;
+  out+='==== SPEND MIX ====\n';
+  out+='* Conversion vs. Consideration\n';
+  out+='      Conversion:      '+dPct(c.byType.Conversion.spend,T)+'\n';
+  out+='      Consideration:   '+dPct(c.byType.Consideration.spend,T)+'\n';
+  if(c.byType.Other.spend>0)out+='      Other:           '+dPct(c.byType.Other.spend,T)+'\n';
+  out+='* Performance+\n';
+  out+='      Performance+:    '+dPct(c.perf,T)+'\n';
+  out+='      Standard:        '+dPct(T-c.perf,T)+'\n';
+  out+='* Desktop vs. Mobile\n';
+  out+='      Desktop:         '+dPct(c.dev.Desktop,T)+'\n';
+  out+='      Mobile:          '+dPct(c.dev.Mobile,T)+'\n';
+  if(c.dev.Other>0.005*T)out+='      Other (CTV/unknown): '+dPct(c.dev.Other,T)+'\n';
+  // consideration
+  var consK=c.keys.filter(function(k){return st.types[k]==='Consideration';});
+  if(consK.length){
+    out+='==== CONSIDERATION METRICS ====\n';
+    var ch=['Package','Spend','CTR','DPVR','% NTB','Clicks','DPVs from Clicks','DPVs per Click'];
+    var cr=consK.map(function(k){var m=c.pk[k].m;return[c.pk[k].label,d$(m.spend),dPct(m.clicks,m.impr),dPct(m.dpv,m.impr),dPct(m.ntbSales,m.sales),Math.round(m.clicks).toLocaleString(),Math.round(m.dpvClicks).toLocaleString(),m.clicks>0?(m.dpvClicks/m.clicks).toFixed(2):'—'];});
+    var C=c.byType.Consideration;
+    out+=dspTable(ch,cr,consK.length>1?['Consideration Total',d$(C.spend),dPct(C.clicks,C.impr),dPct(C.dpv,C.impr),dPct(C.ntbSales,C.sales),Math.round(C.clicks).toLocaleString(),Math.round(C.dpvClicks).toLocaleString(),C.clicks>0?(C.dpvClicks/C.clicks).toFixed(2):'—']:null);
+  }
+  // conversion B vs NB
+  var CV=c.byType.Conversion;
+  if(CV.spend>0){
+    out+='==== CONVERSION: BRANDED VS NON-BRANDED ====\n';
+    var bh=['Segment','Spend','% of Conversion','ROAS','NTB ROAS'];
+    var br=['B','NB','Untagged'].filter(function(s){return c.bnb[s].spend>0;}).map(function(s){var m=c.bnb[s];return[s==='B'?'Branded':s==='NB'?'Non-branded':'Untagged',d$(m.spend),dPct(m.spend,CV.spend),dX(m.sales,m.spend),dX(m.ntbSales,m.spend)];});
+    out+=dspTable(bh,br,null);
+  }
+  // top / bottom NB line items per package
+  out+='==== TOP & BOTTOM NB LINE ITEMS BY NTB ROAS ====\n';
+  c.keys.forEach(function(k){
+    var p=c.pk[k],r=dspRank(p);
+    if(!r.top.length)return;
+    out+='* '+p.label+'\n';
+    var fmtLi=function(l){return'      '+l.name+' — NTB ROAS: '+dX(l.m.ntbSales,l.m.spend)+' | Spend: '+d$(l.m.spend)+'\n';};
+    out+='      Top:\n';r.top.forEach(function(l){out+=fmtLi(l);});
+    if(r.bottom.length){out+='      Bottom:\n';r.bottom.forEach(function(l){out+=fmtLi(l);});}
+  });
+  out+='==== ACTION ITEMS FOR NEXT MONTH ====\n';
+  out+=(act.length?act.map(function(s){return'* '+s;}).join('\n'):'* —')+'\n';
+  st.output=out;
+  return out;
+}
+function dspTable(hdr,rows,total){
+  var all=[hdr].concat(rows).concat(total?[total]:[]);
+  var w=hdr.map(function(_,i){return Math.max.apply(null,all.map(function(r){return String(r[i]).length;}))+3;});
+  var line=function(r){return'      '+r.map(function(v,i){return i===0?padR(v,w[0]):padL(v,w[i]);}).join('')+'\n';};
+  var sep='      '+'-'.repeat(w.reduce(function(a,b){return a+b;},0))+'\n';
+  return line(hdr)+sep+rows.map(line).join('')+(total?sep+line(total):'');
+}
+
+// ── brand panel ──
+function dspRenderBrand(b){
+  var st=DSP.state[b],c=dspBrandCalc(b),A=c.all;
+  var cards='<div style="display:grid;grid-template-columns:repeat(6,1fr);gap:10px">'+
+    ciCard('DSP Spend',d$(A.spend),'var(--white)')+ciCard('Sales',d$(A.sales),'var(--white)')+
+    ciCard('ROAS',dX(A.sales,A.spend),'var(--white)')+ciCard('NTB ROAS',dX(A.ntbSales,A.spend),'var(--white)')+
+    ciCard('% Sales NTB',dPct(A.ntbSales,A.sales),'var(--white)')+ciCard('Click ROAS',dX(A.salesClicks,A.spend),'var(--white)')+'</div>';
+  var bq=b.replace(/\\/g,'\\\\').replace(/'/g,"\\'");
+  var pkgRows=c.keys.map(function(k){
+    var p=c.pk[k],m=p.m,kq=k.replace(/\\/g,'\\\\').replace(/'/g,"\\'");
+    var opts=['Conversion','Consideration','Other'].map(function(t){return'<option'+(st.types[k]===t?' selected':'')+'>'+t+'</option>';}).join('');
+    return'<tr><td style="font-size:11px" title="'+esc(k)+'">'+esc(p.label)+'</td>'+
+      '<td><select onchange="DSP.state[\''+bq+'\'].types[\''+kq+'\']=this.value" style="padding:4px 8px;font-size:11px">'+opts+'</select></td>'+
+      '<td class="num"><input type="text" value="'+esc(st.budgets[k]||'')+'" placeholder="$0" oninput="DSP.state[\''+bq+'\'].budgets[\''+kq+'\']=this.value" style="width:90px;text-align:right;padding:4px 8px;font-size:11px"></td>'+
+      '<td class="num">'+d$(m.spend)+'</td><td class="num">'+dX(m.sales,m.spend)+'</td><td class="num">'+dX(m.ntbSales,m.spend)+'</td><td class="num">'+dX(m.salesClicks,m.spend)+'</td></tr>';
+  }).join('');
+  return'<div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:16px">'+
+      '<div class="results-title">'+esc(dspBrandLabel(b))+' — DSP</div><div class="results-sub">'+esc(dspPeriodLabel())+' · '+esc(DSP.fileName)+'</div></div>'+
+    cards+
+    '<div style="margin-top:22px"><label class="cf-label">Packages — set type and monthly budget'+(Object.keys(st.fromFlights||{}).length?' · budgets pre-filled from the report\'s flight budgets (editable)':'')+'</label>'+
+    '<table class="tbl"><thead><tr><th>Package</th><th>Type</th><th class="num">Budget</th><th class="num">Spend</th><th class="num">ROAS</th><th class="num">NTB ROAS</th><th class="num">Click ROAS</th></tr></thead><tbody>'+pkgRows+'</tbody></table></div>'+
+    '<div class="cf-row" style="margin-top:18px">'+
+      '<div><label class="cf-label">Last Month\'s Core Strategy (one per line)</label><textarea class="cf-textarea" oninput="DSP.state[\''+bq+'\'].core=this.value" placeholder="e.g. Scale Performance+ remarketing">'+esc(st.core)+'</textarea></div>'+
+      '<div><label class="cf-label">Action Items for Next Month (one per line)</label><textarea class="cf-textarea" oninput="DSP.state[\''+bq+'\'].action=this.value" placeholder="e.g. Shift budget from mobile to desktop retargeting">'+esc(st.action)+'</textarea></div>'+
+    '</div>'+
+    '<div style="display:flex;gap:8px;margin-top:16px">'+
+      '<button class="btn-primary" onclick="dspGenerate(\''+bq+'\');renderDSPView()">Generate DSP Callout</button>'+
+      (st.output?'<button class="btn-secondary" id="dsp-copy-btn" onclick="copyWithAnim(\'dsp-copy-btn\',DSP.state[\''+bq+'\'].output)">Copy</button>':'')+
+    '</div>'+
+    (st.output?'<div style="margin-top:16px;background:var(--ink);border:1px solid var(--line);border-radius:10px;padding:18px 22px;font-family:var(--mono);font-size:11px;color:var(--gray);line-height:1.7;white-space:pre;overflow-x:auto">'+esc(st.output)+'</div>':'');
+}
+
+function dspRenderAll(){
+  var have=DSP.brands.filter(function(b){return DSP.state[b].output;});
+  var text=have.map(function(b){return'═'.repeat(60)+'\n'+dspBrandLabel(b).toUpperCase()+'\n'+'═'.repeat(60)+'\n\n'+DSP.state[b].output.trim();}).join('\n\n\n');
+  window.__dspAllText=text;
+  return'<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:20px">'+
+    '<div><div class="results-title">All DSP Callouts</div><div class="results-sub">'+(have.length?have.length+' brand'+(have.length!==1?'s':'')+' generated':'Generate a callout on each brand first')+'</div></div>'+
+    (have.length?'<div style="display:flex;gap:8px"><button class="btn-secondary" id="dsp-all-copy" onclick="copyWithAnim(\'dsp-all-copy\',window.__dspAllText)">Copy all</button><button class="btn-primary" onclick="dspDownloadPDF()">Download PDF</button></div>':'')+
+  '</div>'+
+  (have.length?'<div style="background:var(--ink);border:1px solid var(--line);border-radius:10px;padding:20px 24px;font-family:var(--mono);font-size:11px;color:var(--gray);line-height:1.7;white-space:pre;overflow:auto;max-height:70vh">'+esc(text)+'</div>':'');
+}
+
+function dspDownloadPDF(){
+  var mn=dspPeriodLabel()||(MNS[new Date().getMonth()]+' '+new Date().getFullYear());
+  var entries=DSP.brands.filter(function(b){return DSP.state[b].output;}).map(function(b){
+    return{label:dspBrandLabel(b),month:mn,text:DSP.state[b].output,image:null};
+  });
+  openPrintDoc(buildCalloutDoc(entries,'Monthly DSP<br>Callouts','PLTFRM Monthly DSP Callouts — '+mn,mn));
+}
+
 // ── DSP account linking ──
 // Normalize an account name for matching: drop a trailing "(US)"-style market
 // suffix, filler words (the/inc/llc/company/co/corp/ltd), and punctuation/spaces.
@@ -948,8 +1307,17 @@ async function processFiles(){
   STR_BY_BRAND={};CAMP_BY_BRAND={};PLACEMENT_BY_BRAND={};
   BRAND_DATA={};ACTIVE_BRAND=null;ACTIVE_SEC={};CALLOUT_STATE={};BRAND_CCY={};CCY='$';
 
+  // DSP report (optional) parses alongside the consolidated report
+  var dspPromise=FILES.dsp?dspParse(FILES.dsp):Promise.resolve();
+  if(!FILES.str){
+    await dspPromise;
+    finishDSPOnly();
+    btn.disabled=false;btn.textContent='Analyze All Brands';
+    return;
+  }
+
   try{
-    // Parse consolidated report (required) + optional campaign report (DSP data)
+    // Parse consolidated report (required for PPC)
     var promises=[parseCSVorXLSX(FILES.str)];
 
     var results=await Promise.all(promises);
@@ -1068,6 +1436,7 @@ async function processFiles(){
         document.getElementById('parsed-status').innerHTML='<div class="parsed-info">'+chips+'</div>';
         btn.disabled=false;btn.textContent='Analyze All Brands';
         selectBrand(brands[0]);
+        showSection('ppc');
         return;
       }
       var b=brands[idx];
@@ -1621,99 +1990,84 @@ function copyAllCallouts(){
   copyWithAnim('all-callouts-copy-btn', el.textContent);
 }
 
-function downloadAllCallouts(){
-  var el=document.getElementById('all-callouts-data');
-  if(!el)return;
-  var text=el.textContent;
-  // Cover month = the month the callouts are for (most common selected callout month), not today's month
-  var mCount={};
-  Object.keys(BRAND_DATA).forEach(function(b){
-    var c=CALLOUT_STATE[b];
-    if(!c||!c.output||c.month<0)return;
-    var k=(c.year||new Date().getFullYear())+'-'+c.month;
-    mCount[k]=(mCount[k]||0)+1;
-  });
-  var topK=Object.keys(mCount).sort(function(a,b){return mCount[b]-mCount[a];})[0];
-  var mn=topK?MNS[+topK.split('-')[1]]+' '+topK.split('-')[0]:MNS[new Date().getMonth()]+' '+new Date().getFullYear();
-
-  // Build a clean print-ready HTML document
-  var brands=Object.keys(BRAND_DATA).sort();
-  var sections='';
-  brands.forEach(function(b){
-    var cs=CALLOUT_STATE[b];
-    if(!cs||!cs.output||!cs.output.trim())return;
-    var brandLabel=(BRAND_SHORT[b]||b);
-    var month=cs.month>=0?MNS[cs.month]+' '+(cs.year||new Date().getFullYear()):'';
-    // Convert plain text callout to HTML — preserve sections and bullets
-    var lines=cs.output.split('\n');
-    var html='';
-    var inBlock=false;
-    // Sections whose indented lines are fixed-width tables (rendered as real <table>s in the PDF)
-    var TABLE_SECTIONS=/^(PLACEMENT BREAKDOWN|DSP PACKAGE REVIEW)/;
-    var inTableSec=false;
-    var tRows=[];   // {cells:[...], total:bool}
-    var tSepSeen=0;
-    function splitCols(line){return line.trim().split(/\s{2,}/).filter(Boolean);}
-    function flushTable(){
-      if(!tRows.length){tSepSeen=0;return;}
-      var hdr=tRows[0].cells,body=tRows.slice(1);
-      var thBase='padding:6px 10px;font-size:9pt;font-weight:600;color:#888;font-family:\'DM Mono\',monospace;letter-spacing:.06em;text-transform:uppercase;border-bottom:2px solid #111;';
-      var t='<table style="width:100%;border-collapse:collapse;margin:8px 0 16px"><thead><tr>'+
-        hdr.map(function(h,i){return'<th style="'+thBase+'text-align:'+(i===0?'left':'right')+'">'+esc(h)+'</th>';}).join('')+
-        '</tr></thead><tbody>';
-      body.forEach(function(r){
-        var bold=r.total;
-        t+='<tr style="'+(bold?'border-top:2px solid #111':'border-bottom:1px solid #e5e5e5')+'">'+
-          r.cells.map(function(v,i){return'<td style="padding:6px 10px;font-size:10.5pt;text-align:'+(i===0?'left':'right')+';'+(bold?'font-weight:600;':'')+'">'+esc(v)+'</td>';}).join('')+
-          '</tr>';
-      });
-      t+='</tbody></table>';
-      html+=t;tRows=[];tSepSeen=0;
-    }
-    lines.forEach(function(line){
-      var trimmed=line.trim();
-      if(trimmed.startsWith('====')&&trimmed.endsWith('====')){
-        flushTable();
-        if(inBlock)html+='</div>';
-        var heading=trimmed.replace(/^=+\s*/,'').replace(/\s*=+$/,'');
-        inTableSec=TABLE_SECTIONS.test(heading);
-        html+='<div class="section-block"><h3>'+esc(heading)+'</h3>';
-        inBlock=true;
-        return;
-      }
-      if(inTableSec&&line.match(/^      /)&&!trimmed.startsWith('*')){
-        if(/^-{5,}$/.test(trimmed)){if(tRows.length>1)tSepSeen++;return;}
-        if(!trimmed)return;
-        tRows.push({cells:splitCols(line),total:tSepSeen>0});
-        return;
-      }
-      if(inTableSec&&tRows.length)flushTable();
-      if(line.match(/^      /)&&!trimmed.startsWith('*')){
-        html+='<div class="sub-line">'+esc(trimmed)+'</div>';
-      } else if(trimmed.startsWith('   * ')){
-        html+='<div class="sub-line">'+esc(trimmed.slice(5))+'</div>';
-      } else if(trimmed.startsWith('* ')){
-        html+='<li>'+esc(trimmed.slice(2))+'</li>';
-      } else if(trimmed===''){
-        html+='<br>';
-      } else {
-        html+='<p>'+esc(trimmed)+'</p>';
-      }
+function calloutTextToHTML(text){
+  // Convert plain text callout to HTML — preserve sections and bullets
+  var lines=String(text||'').split('\n');
+  var html='';
+  var inBlock=false;
+  // Sections whose indented lines are fixed-width tables (rendered as real <table>s in the PDF)
+  var TABLE_SECTIONS=/^(PLACEMENT BREAKDOWN|DSP PACKAGE REVIEW|PACKAGE PERFORMANCE|CONSIDERATION METRICS|CONVERSION: BRANDED)/;
+  var inTableSec=false;
+  var tRows=[];   // {cells:[...], total:bool}
+  var tSepSeen=0;
+  function splitCols(line){return line.trim().split(/\s{2,}/).filter(Boolean);}
+  function flushTable(){
+    if(!tRows.length){tSepSeen=0;return;}
+    var hdr=tRows[0].cells,body=tRows.slice(1);
+    var thBase='padding:6px 10px;font-size:9pt;font-weight:600;color:#888;font-family:\'DM Mono\',monospace;letter-spacing:.06em;text-transform:uppercase;border-bottom:2px solid #111;';
+    var t='<table style="width:100%;border-collapse:collapse;margin:8px 0 16px"><thead><tr>'+
+      hdr.map(function(h,i){return'<th style="'+thBase+'text-align:'+(i===0?'left':'right')+'">'+esc(h)+'</th>';}).join('')+
+      '</tr></thead><tbody>';
+    body.forEach(function(r){
+      var bold=r.total;
+      t+='<tr style="'+(bold?'border-top:2px solid #111':'border-bottom:1px solid #e5e5e5')+'">'+
+        r.cells.map(function(v,i){return'<td style="padding:6px 10px;font-size:10.5pt;text-align:'+(i===0?'left':'right')+';'+(bold?'font-weight:600;':'')+'">'+esc(v)+'</td>';}).join('')+
+        '</tr>';
     });
-    flushTable();
-    if(inBlock)html+='</div>';
+    t+='</tbody></table>';
+    html+=t;tRows=[];tSepSeen=0;
+  }
+  lines.forEach(function(line){
+    var trimmed=line.trim();
+    if(trimmed.startsWith('====')&&trimmed.endsWith('====')){
+      flushTable();
+      if(inBlock)html+='</div>';
+      var heading=trimmed.replace(/^=+\s*/,'').replace(/\s*=+$/,'');
+      inTableSec=TABLE_SECTIONS.test(heading);
+      html+='<div class="section-block"><h3>'+esc(heading)+'</h3>';
+      inBlock=true;
+      return;
+    }
+    if(inTableSec&&line.match(/^      /)&&!trimmed.startsWith('*')){
+      if(/^-{5,}$/.test(trimmed)){if(tRows.length>1)tSepSeen++;return;}
+      if(!trimmed)return;
+      tRows.push({cells:splitCols(line),total:tSepSeen>0});
+      return;
+    }
+    if(inTableSec&&tRows.length)flushTable();
+    if(line.match(/^      /)&&!trimmed.startsWith('*')){
+      html+='<div class="sub-line">'+esc(trimmed)+'</div>';
+    } else if(trimmed.startsWith('   * ')){
+      html+='<div class="sub-line">'+esc(trimmed.slice(5))+'</div>';
+    } else if(trimmed.startsWith('* ')){
+      html+='<li>'+esc(trimmed.slice(2))+'</li>';
+    } else if(trimmed===''){
+      html+='<br>';
+    } else {
+      html+='<p>'+esc(trimmed)+'</p>';
+    }
+  });
+  flushTable();
+  if(inBlock)html+='</div>';
+  return html;
+}
+
+// entries: [{label, month, text, image}] -> printable HTML document (shared by search ads + DSP callouts)
+function buildCalloutDoc(entries,coverTitle,docTitle,mn){
+  var sections='';
+  entries.forEach(function(e){
+    var html=calloutTextToHTML(e.text);
     sections+='<div class="brand-section">'+
       '<div class="brand-header">'+
-        '<div class="brand-name">'+esc(brandLabel)+'</div>'+
-        (month?'<div class="brand-month">'+esc(month)+'</div>':'')+
+        '<div class="brand-name">'+esc(e.label)+'</div>'+
+        (e.month?'<div class="brand-month">'+esc(e.month)+'</div>':'')+
       '</div>'+
       '<div class="brand-body">'+html+'</div>'+
-      (cs.chartImage?'<div class="chart-image"><div class="chart-label">Account History</div><img src="'+cs.chartImage+'" style="width:100%;border-radius:6px;margin-top:8px;display:block;"></div>':'')+
+      (e.image?'<div class="chart-image"><div class="chart-label">Account History</div><img src="'+e.image+'" style="width:100%;border-radius:6px;margin-top:8px;display:block;"></div>':'')+
     '</div>';
   });
-
-  var doc='<!DOCTYPE html><html><head><meta charset="UTF-8">'+
-    '<title>PLTFRM Monthly Callouts — '+esc(mn)+'</title>'+
+  return '<!DOCTYPE html><html><head><meta charset="UTF-8">'+
+    '<title>'+esc(docTitle)+'</title>'+
     '<style>'+
       '@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=DM+Mono:wght@400;500&display=swap");'+
       '*{margin:0;padding:0;box-sizing:border-box;}'+
@@ -1745,18 +2099,60 @@ function downloadAllCallouts(){
     '</head><body>'+
     '<div class="cover">'+
       '<div class="cover-label">PLTFRM Internal</div>'+
-      '<div class="cover-title">Monthly Brand<br>Callouts</div>'+
-      '<div class="cover-sub">'+esc(mn)+' &nbsp;&nbsp;·&nbsp;&nbsp; '+Object.keys(BRAND_DATA).filter(function(b){return CALLOUT_STATE[b]&&CALLOUT_STATE[b].output;}).length+' brands</div>'+
+      '<div class="cover-title">'+coverTitle+'</div>'+
+      '<div class="cover-sub">'+esc(mn)+' &nbsp;&nbsp;·&nbsp;&nbsp; '+entries.length+' brands</div>'+
     '</div>'+
     sections+
     '</body></html>';
 
-  // Open in new window and trigger print-to-PDF
-  var win=window.open('','_blank');
-  win.document.write(doc);
-  win.document.close();
-  win.onload=function(){win.focus();win.print();};
 }
+
+function openPrintDoc(doc){
+  var win=null;
+  try{win=window.open('','_blank');}catch(e){win=null;}
+  if(win){
+    win.document.write(doc);
+    win.document.close();
+    win.onload=function(){win.focus();win.print();};
+    return;
+  }
+  // Pop-ups blocked (e.g. inside a preview pane): print from a hidden frame instead
+  var fr=document.createElement('iframe');
+  fr.style.cssText='position:fixed;right:0;bottom:0;width:0;height:0;border:0';
+  document.body.appendChild(fr);
+  fr.onload=function(){
+    try{fr.contentWindow.focus();fr.contentWindow.print();}
+    catch(e){
+      var a=document.createElement('a');
+      a.href=URL.createObjectURL(new Blob([doc],{type:'text/html'}));
+      a.download='PLTFRM_Callouts.html';a.click();
+    }
+  };
+  fr.srcdoc=doc;
+}
+
+function downloadAllCallouts(){
+  var el=document.getElementById('all-callouts-data');
+  if(!el)return;
+  var text=el.textContent;
+  // Cover month = the month the callouts are for (most common selected callout month), not today's month
+  var mCount={};
+  Object.keys(BRAND_DATA).forEach(function(b){
+    var c=CALLOUT_STATE[b];
+    if(!c||!c.output||c.month<0)return;
+    var k=(c.year||new Date().getFullYear())+'-'+c.month;
+    mCount[k]=(mCount[k]||0)+1;
+  });
+  var topK=Object.keys(mCount).sort(function(a,b){return mCount[b]-mCount[a];})[0];
+  var mn=topK?MNS[+topK.split('-')[1]]+' '+topK.split('-')[0]:MNS[new Date().getMonth()]+' '+new Date().getFullYear();
+
+  var entries=Object.keys(BRAND_DATA).sort().filter(function(b){var cs=CALLOUT_STATE[b];return cs&&cs.output&&cs.output.trim();}).map(function(b){
+    var cs=CALLOUT_STATE[b];
+    return{label:BRAND_SHORT[b]||b,month:cs.month>=0?MNS[cs.month]+' '+(cs.year||new Date().getFullYear()):'',text:cs.output,image:cs.chartImage||null};
+  });
+  openPrintDoc(buildCalloutDoc(entries,'Monthly Brand<br>Callouts','PLTFRM Monthly Callouts — '+mn,mn));
+}
+
 
 function selectBrand(brand){
   document.querySelectorAll('.brand-tab').forEach(function(t){t.classList.remove('on');});
@@ -2595,7 +2991,11 @@ function showErr(msg){
 }
 
 function resetApp(){
-  FILES={str:null,camp:null,placement:null};
+  FILES={str:null,camp:null,placement:null,dsp:null};
+  DSP.data=null;DSP.state={};DSP.brands=[];DSP.fileObj=null;DSP.error='';
+  var dd=document.getElementById('dz-dsp');if(dd)dd.classList.remove('ok');
+  var hd=document.getElementById('hint-dsp');if(hd)hd.textContent='By campaign, line item & device · CSV';
+  document.getElementById('section-switch').style.display='none';
   PARSED={str:null,camp:null,placement:null};
   STR_BY_BRAND={};CAMP_BY_BRAND={};PLACEMENT_BY_BRAND={};
   BRAND_DATA={};ACTIVE_BRAND=null;ACTIVE_SEC={};CALLOUT_STATE={};
